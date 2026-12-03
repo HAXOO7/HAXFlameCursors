@@ -14,7 +14,8 @@
 param(
     [switch]$Uninstall,
     [ValidateSet('32','64','128')]
-    [string]$Size = '32'
+    [string]$Size = '32',
+    [switch]$NoRestart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,8 +75,21 @@ if ($Uninstall) {
     } else {
         Write-Step "No registry key found (already uninstalled?)."
     }
+    # Remove every per-slot value this installer wrote, so Windows falls
+    # back to the built-in system scheme cleanly.
+    $PerSlots = @('Arrow','IBeam','Wait','AppStarting','Crosshair','Hand',
+                  'No','NWPen','SizeAll','SizeNESW','SizeNS','SizeNWSE',
+                  'SizeWE','UpArrow','Help')
+    $CursorsKey = 'HKCU:\Control Panel\Cursors'
+    foreach ($s in $PerSlots) {
+        Remove-ItemProperty -Path $CursorsKey -Name $s -ErrorAction SilentlyContinue
+    }
+    Remove-ItemProperty -Path $CursorsKey -Name 'Scheme' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $CursorsKey -Name '(Default)' -ErrorAction SilentlyContinue
+    Write-Step "Cleared per-slot HKCU\Cursors values (back to system scheme)."
     if (Test-Path $DestDir) {
-        Remove-Item -LiteralPath $DestDir -Recurse -Force
+        Get-ChildItem -LiteralPath $DestDir | Remove-Item
+        Remove-Item -LiteralPath $DestDir
         Write-Step "Removed cursor files from $DestDir."
     } else {
         Write-Step "No cursor files found to remove."
@@ -128,24 +142,71 @@ $SchemeOrder = @(
 )
 $SchemeValue = $SchemeOrder -join ','
 
-# 4. Register the HKCU scheme (create parent if missing)
+# 4. Register the HKCU scheme comma-list (full paths, so any Windows build
+#    resolves them unambiguously).
 if (-not (Test-Path $RegPath)) {
     New-Item -Path $RegPath -Force | Out-Null
 }
 if (Test-Path $RegKey) { Remove-Item -LiteralPath $RegKey }
 New-Item -Path $RegKey -Force | Out-Null
-Set-ItemProperty -Path $RegKey -Name '(Default)' -Value $SchemeValue -Type String
+# Use full absolute paths in the scheme comma-list for maximum compatibility.
+$SchemeValueFull = ($SchemeOrder | ForEach-Object { Join-Path $DestDir $_ }) -join ','
+Set-ItemProperty -Path $RegKey -Name '(Default)' -Value $SchemeValueFull -Type String
 Write-Step "Registered scheme '$SchemeName' at $RegKey"
 
-# 5. Apply as the active scheme for the user.
-Set-ItemProperty -Path 'HKCU:\Control Panel\Cursors' -Name '(Default)' -Value $SchemeName -Type String
+# 5. Register the scheme AND write the per-slot HKCU\Cursors values.
+#    Windows loads pointers from these per-slot values (Arrow, IBeam, ...).
+#    Without them the scheme "active" flag alone does nothing — this is the
+#    step that was missing before, which is why no cursors appeared.
+$SlotMap = [ordered]@{
+    'Arrow'       = 'pntr.cur'   # default pointer
+    'IBeam'       = 'txt.cur'
+    'Wait'        = 'wrk.cur'    # busy hourglass
+    'AppStarting' = 'bsy.cur'     # app-starting (hourglass)
+    'Crosshair'   = 'crs.cur'
+    'Hand'        = 'hnd.cur'
+    'No'          = 'unvl.cur'
+    'NWPen'       = 'lnk.cur'
+    'SizeAll'     = 'mv.cur'
+    'SizeNESW'    = 'dgn2.cur'
+    'SizeNS'      = 'vrt.cur'
+    'SizeNWSE'    = 'dgn1.cur'
+    'SizeWE'      = 'hrz.cur'
+    'UpArrow'     = 'alt.cur'
+    'Help'        = 'hlp.cur'
+}
+$CursorsKey = 'HKCU:\Control Panel\Cursors'
+foreach ($slot in $SlotMap.Keys) {
+    $file = $SlotMap[$slot]
+    $target = Join-Path $DestDir $file
+    if (-not (Test-Path -LiteralPath $target)) {
+        throw "Missing source file '$file' (expected at $target)."
+    }
+    Set-ItemProperty -Path $CursorsKey -Name $slot -Value $target -Type String
+}
+Write-Step "Wrote $($SlotMap.Count) per-slot HKCU\Cursors values -> $DestDir"
+
+# 6. Set the scheme name + active-scheme default.
+Set-ItemProperty -Path $CursorsKey -Name 'Scheme' -Value $SchemeName -Type String
+Set-ItemProperty -Path $CursorsKey -Name '(Default)' -Value $SchemeName -Type String
 Write-Step "Set '$SchemeName' as your active cursor scheme."
 
-# 6. Refresh the cursor subsystem silently (no shell32 dialog).
+# 6. Apply it now: a silent Explorer restart forces Windows to re-cache the
+#    pointer set (the cursor registry is read at Explorer start). This is the
+#    reliable, dialog-free way to see the new cursors immediately.
 Refresh-Cursors
+if (-not $NoRestart) {
+    try {
+        taskkill /IM explorer.exe /F 2>$null | Out-Null
+        Start-Process -FilePath $env:windir -ArgumentList "explorer.exe" -WindowStyle Hidden
+        Write-Step "Restarted Explorer to apply the new cursors."
+    } catch {
+        Write-Step "Could not auto-restart Explorer; apply via Settings > Mouse."
+    }
+}
 
 Write-Host ""
-Write-Host "Done. To apply immediately, sign out/in or:" -ForegroundColor Green
-Write-Host "  Settings > Personalization > Mouse  (select 'Flame')"
-Write-Host "Reversible anytime:  .\install-flame-cursors.ps1 -Uninstall"
+Write-Host "Done. The Flame scheme is now active." -ForegroundColor Green
+Write-Host "If the pointer did not change, open Settings > Personalization > Mouse"
+Write-Host "(or sign out / in once). Reversible anytime: -Uninstall"
 Write-Host "Native system cursors were not modified." -ForegroundColor DarkGray
