@@ -48,7 +48,9 @@ flamecursor/
     64/  15 x ..                     # 64px set (200% scaling)
     128/ 15 x ..                    # 128px set (400% / large displays)
   install/
-    install-flame-cursors.ps1        # one-click install / uninstall
+    Install-Flame-Cursors.cmd        # double-click to install (recommended)
+    Uninstall-Flame-Cursors.cmd      # double-click to uninstall
+    install-flame-cursors.ps1        # the actual installer (called by the .cmd)
   README.md
 ```
 
@@ -72,15 +74,26 @@ preview per cursor.
 
 ## Install (one click, reversible)
 
+**Easiest:** double-click `install\Install-Flame-Cursors.cmd`.
+
+The `.cmd` exists because Windows marks GitHub-downloaded `.ps1` files as
+"downloaded", and `RemoteSigned` (the default) then **refuses to run** a raw
+`.ps1` from that folder. The `.cmd` wraps the installer with
+`-ExecutionPolicy Bypass` so it always works. No admin rights required.
+
+Equivalent manual command (if you prefer the terminal):
+
 ```
-powershell -ExecutionPolicy Bypass -File install\install-flame-cursors.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File install\install-flame-cursors.ps1
 ```
 
 To install the larger size for high-DPI displays:
 
 ```
-powershell -ExecutionPolicy Bypass -File install\install-flame-cursors.ps1 -Size 64
+powershell -NoProfile -ExecutionPolicy Bypass -File install\install-flame-cursors.ps1 -Size 64
 ```
+
+(Or rename `Install-Flame-Cursors.cmd` and add `-Size 64` before the pause.)
 
 The installer:
 
@@ -95,8 +108,10 @@ system conflict. Your native cursors remain intact and selectable at any time.
 
 ## Uninstall
 
+Double-click `install\Uninstall-Flame-Cursors.cmd`, or:
+
 ```
-powershell -ExecutionPolicy Bypass -File install\install-flame-cursors.ps1 -Uninstall
+powershell -NoProfile -ExecutionPolicy Bypass -File install\install-flame-cursors.ps1 -Uninstall
 ```
 
 Removes the `HKCU` scheme key and the `%USERPROFILE%\Cursors\Flame` files.
