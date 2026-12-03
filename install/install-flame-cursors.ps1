@@ -27,6 +27,44 @@ $RegKey = Join-Path $RegPath $SchemeName
 
 function Write-Step($msg) { Write-Host "  $msg" -ForegroundColor Cyan }
 
+# Ask Explorer to re-read HKCU\Control Panel\Cursors (applies the scheme) and
+# re-cache the pointer set, fully silently. We deliberately avoid
+# 'rundll32 shell32.dll,Control_RunDLL,main.cpl' because on some systems that
+# entry point throws a visible 'shell32.dll 出错' dialog. Instead we broadcast
+# a registry-change notification to all top-level windows (Explorer reloads
+# the cursor set from the registry). Guarded: any failure just logs a note.
+function Refresh-Cursors {
+    try {
+        # Silent WM_SETTINGCHANGE broadcast so Explorer re-reads the cursor
+        # scheme. Never throws a visible shell32 dialog. If the live shell
+        # can't be reached (RDP / console session), we just note that the
+        # scheme is registered and will apply on next sign-out/in.
+        $cs = '
+[DllImport("user32.dll", SetLastError = true)]
+public static extern int SendMessageTimeout(IntPtr h, uint m, IntPtr wp,
+    [MarshalAs(UnmanagedType.LPWStr)] string lp, uint f, uint t, out IntPtr r);
+'
+        $sent = $false
+        try {
+            Add-Type -TypeDefinition ("using System; using System.Runtime.InteropServices; public class WinRefresh { $cs }") -ErrorAction Stop
+            $result = [IntPtr]::Zero
+            $n = [WinRefresh]::SendMessageTimeout(
+                [IntPtr]0xffff, 0x001A, [IntPtr]::Zero,
+                'Control Panel\Cursors', [uint32]0, 1000, [ref]$result)
+            $sent = ($n -eq 0)
+        } catch {}
+        if ($sent) {
+            Write-Step "Sent a silent shell refresh (no dialog)."
+        } else {
+            Write-Step "Scheme registered. It will apply now or at next sign-out/in."
+        }
+    } catch {
+        Write-Host "  Note: automatic refresh was unavailable; the scheme is"
+        Write-Host "        registered and will apply on next sign-out/in or"
+        Write-Host "        Settings > Personalization > Mouse."
+    }
+}
+
 # ---------------------------------------------------------------------------
 if ($Uninstall) {
     Write-Host "Uninstalling $SchemeName cursor scheme..." -ForegroundColor Yellow
@@ -42,8 +80,8 @@ if ($Uninstall) {
     } else {
         Write-Step "No cursor files found to remove."
     }
-    # Refresh the cursor subsystem (best-effort, silent).
-    try { Start-Process -FilePath 'rundll32.exe' -ArgumentList 'shell32.dll,Control_RunDLL,main.cpl' -WindowStyle Hidden } catch {}
+    # Refresh the cursor subsystem silently (no shell32 dialog).
+    Refresh-Cursors
     Write-Host "Uninstall complete. Native system cursors were never modified." -ForegroundColor Green
     return
 }
@@ -103,8 +141,8 @@ Write-Step "Registered scheme '$SchemeName' at $RegKey"
 Set-ItemProperty -Path 'HKCU:\Control Panel\Cursors' -Name '(Default)' -Value $SchemeName -Type String
 Write-Step "Set '$SchemeName' as your active cursor scheme."
 
-# 6. Refresh the cursor subsystem (best-effort, silent).
-try { Start-Process -FilePath 'rundll32.exe' -ArgumentList 'shell32.dll,Control_RunDLL,main.cpl' -WindowStyle Hidden } catch {}
+# 6. Refresh the cursor subsystem silently (no shell32 dialog).
+Refresh-Cursors
 
 Write-Host ""
 Write-Host "Done. To apply immediately, sign out/in or:" -ForegroundColor Green
