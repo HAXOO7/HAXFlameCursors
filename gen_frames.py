@@ -103,6 +103,27 @@ FLAME_STYLE = {
     "hnd":   [(0.60, -0.80)],
 }
 
+# Real fingertip(s) per cursor, in 32x32 source coords (y grows downward).
+# The flame tongue grows from the white core to exactly this point. Reverse-
+# engineered from the source silhouette (see out/tip_check.png).
+TIPPTS = {
+    "pntr": [(4, 6)],
+    "hlp":  [(4, 6)],
+    "wrk":  [(4, 6)],
+    "unvl": [(4, 6)],
+    "alt":  [(13, 3)],
+    "txt":  [(13, 2), (13, 28)],
+    "vrt":  [(15, 2), (15, 29)],
+    "hrz":  [(2, 15), (29, 16)],
+    "dgn1": [(6, 6), (25, 25)],
+    "dgn2": [(25, 6), (6, 25)],
+    "mv":   [(16, 2), (15, 29), (2, 15), (29, 16)],
+    "crs":  [(15, 3), (15, 27), (4, 14), (28, 14)],
+    "bsy":  [(15, 7), (15, 28)],
+    "lnk":  [(25, 6), (6, 25)],
+    "hnd":  [(21, 5)],
+}
+
 
 # Warm/cool flame palette (RGB only; alpha is driven separately by intensity).
 # Index 0 = deep core (almost black, for the hottest center), then yellow,
@@ -124,7 +145,7 @@ _FLAME_STOPS = [
 ]
 
 
-def _flame_field(shape, core, vecs, reach, s):
+def _flame_field(shape, core, vecs, s, tips):
     """Additive flame intensity field over a 32x32 grid.
 
     For each direction vector v (normalized), build a flame TONGUE anchored
@@ -145,29 +166,34 @@ def _flame_field(shape, core, vecs, reach, s):
     cx, cy = core
     # Soft base glow around the core (the flame body, dimmer than the tip).
     dcore = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    field = np.clip(1.0 - dcore / (4.0 * s), 0.0, 1.0) ** 1.6 * 0.6
-    for (vx, vy) in vecs:
+    field = np.clip(1.0 - dcore / (4.0 * s), 0.0, 1.0) ** 1.6 * 0.5
+    for i, (vx, vy) in enumerate(vecs):
         if vx == 0.0 and vy == 0.0:
             continue
+        # Per-vector reach: distance from the core to the matching fingertip,
+        # so the tongue ends exactly at the tip (no overshoot).
+        reach = 15.0
+        if tips and i < len(tips):
+            tx, ty = tips[i]
+            reach = math.hypot(tx - cx, ty - cy)
+        reach = max(reach * s, 4.0)
         # Distance along +v (toward the tip) and perpendicular.
         along = (xx - cx) * vx + (yy - cy) * vy
         perp = (xx - cx) * -vy + (yy - cy) * vx
         # Teardrop tongue: narrow base at the core, widening then tapering to
         # a hot point at the tip. Width peaks mid-length.
-        along_c = np.clip(along / reach, 0.0, 1.0)
-        width = np.clip(2.0 + 4.0 * np.sin(np.pi * along_c), 0.6, 6.0) * s
-        # Inside the tongue? Use a teardrop distance (elliptical) so the shape
-        # is widest in the middle and pointed at both the core and the tip.
-        d_tongue = np.sqrt(((along - reach * 0.5) / (reach * 0.6)) ** 2 +
-                           (perp / (width + 0.6)) ** 2)
-        inside = np.clip(1.0 - d_tongue, 0.0, 1.0)
-        # Brightness: peaks at the TIP (along_c -> 1), ramps up from the base.
-        tip_hot = 0.55 + 0.45 * along_c
-        val = np.where(along < 0.0, 0.0, inside * tip_hot)
-        # A short back-bleed behind the core so the base is not a hard cut.
-        d_back = np.sqrt(along * along + (perp * 0.8) ** 2)
-        back = np.clip(1.0 - d_back / (3.0 * s), 0.0, 1.0) ** 1.7 * 0.35
-        val = np.maximum(val, back)
+        # Tongue in local frame: `along` 0..reach from core to the tip.
+        # Body is widest at the core and tapers to a point at the tip so it
+        # genuinely REACHES the fingertip.
+        u = np.clip(along / reach, 0.0, 1.0)      # 0=core .. 1=tip
+        half_w = (5.0 - 4.4 * u) * s              # wide at core, point at tip
+        front = along > -1.5
+        inside_w = np.abs(perp) <= half_w
+        body = np.where(front & inside_w, 1.0, 0.0)
+        # Brightness: hot down the body, brightest at the very tip (white).
+        profile = np.clip(1.0 - np.abs(u - 0.5) / 0.5, 0.0, 1.0)
+        tip_hot = np.clip((u - 0.65) / 0.35, 0.0, 1.0)
+        val = body * np.clip(profile * 0.85 + tip_hot * 0.7, 0.0, 1.0)
         field = np.maximum(field, val)
     return field
 
@@ -228,10 +254,11 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
             wvecs.append((vx * cosw - vy * sinw, vx * sinw + vy * cosw))
 
     # How far the flame tongue reaches from the core toward each tip.
-    # Reach all the way to the fingertip. Tips sit ~16-18px from the core, so
-    # use a long reach; the silhouette mask clips any overshoot.
-    reach = 19.0 * s
-    field = _flame_field((H, W), core, wvecs, reach, s)
+    # Reach the fingertip: compute the core->tip distance for each direction so
+    # the tongue ends exactly at the pointer's tip (no overshoot), scaled by
+    # breathing. `TIPPTS` holds the real fingertip(s) per cursor.
+    tips = TIPPTS.get(name, None)
+    field = _flame_field((H, W), core, wvecs, s, tips)
 
     # Clip the flame STRICTLY to the original arrow's OPAQUE body so the fire
     # never bleeds into empty space or the semi-transparent edge -> no halo /
