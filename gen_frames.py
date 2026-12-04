@@ -140,11 +140,11 @@ TIPPTS = {
 # Symmetric fire palette for the breathing central blob. Intensity 0 = the
 # flame edge (soft orange/amber), 1 = the white-hot center.
 _FLAME_STOPS = [
-    (255,  90,  20, 0.55),   # warm red-orange edge (body stays fiery, not white)
-    (255, 130,  40, 0.70),   # orange
-    (255, 175,  70, 0.85),   # amber
-    (255, 225, 150, 0.95),   # golden-yellow (near the tip)
-    (255, 255, 255, 1.00),   # white-hot only at the fingertip
+    (255, 245, 235, 0.95),   # white-hot center
+    (190,  30,  50, 0.85),   # deep red core
+    (160,  25, 180, 0.80),   # deep purple body
+    (140,  40, 220, 0.70),   # violet
+    (210, 170, 255, 0.55),   # pale purple tips
 ]
 
 
@@ -245,9 +245,9 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     breath = 0.5 + 0.5 * math.cos(2 * math.pi * t)
     # Small tight core so the blue shape stays visible around it (matches the
     # original reference: a compact hot spot, not a body-filling white blob).
-    core_r = 1.6 + 0.7 * breath
+    core_r = 2.4 + 1.0 * breath
     dc = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    fire = np.clip(1.0 - dc / (core_r * 1.9), 0.0, 1.0) ** 1.8
+    fire = np.clip(1.0 - dc / (core_r * 2.2), 0.0, 1.0) ** 1.5
 
     # Directional tongues: fill the body with fire, hottest at the fingertip.
     for i, (tx, ty) in enumerate(TIPPTS.get(name, [])):
@@ -269,7 +269,7 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
         inside = (np.abs(perp) <= half_w) & (along > -1.5)
         # Real flame: HOTTEST at the base (core) and COOLS toward the fingertip.
         # u=0 (core) -> bright white-hot; u=1 (tip) -> dim warm red edge.
-        tongue = inside * (0.95 - 0.72 * u ** 0.85)
+        tongue = inside * (1.0 - 0.55 * u ** 0.8)
         fire = np.maximum(fire, tongue)
 
     fire = np.where(mask, fire, 0.0)
