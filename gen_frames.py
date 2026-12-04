@@ -106,25 +106,23 @@ FLAME_STYLE = {
 # Real fingertip(s) per cursor, in 32x32 source coords (y grows downward).
 # The flame tongue grows from the white core to exactly this point. Reverse-
 # engineered from the source silhouette (see out/tip_check.png).
-# Fingertip(s) per cursor, reverse-engineered from the source silhouette.
-# lnk = the hand/pointer (one fingertip, top). hnd = the diagonal link rod
-# (two ends, NE + SW). The rest follow each shape's real pointing end(s).
+# Fingertip(s) per cursor, centered on each shape's true pointing end(s).
 TIPPTS = {
-    "pntr": [(4, 6)],
-    "hlp":  [(4, 6)],
-    "wrk":  [(4, 6)],
-    "unvl": [(4, 6)],
+    "pntr": [(5, 6)],
+    "hlp":  [(5, 6)],
+    "wrk":  [(5, 6)],
+    "unvl": [(5, 6)],
     "alt":  [(13, 3)],
-    "txt":  [(13, 2), (13, 28)],
-    "vrt":  [(15, 2), (15, 29)],
-    "hrz":  [(2, 15), (29, 16)],
-    "dgn1": [(6, 6), (25, 25)],
-    "dgn2": [(25, 6), (6, 25)],
+    "txt":  [(16, 2), (16, 28)],
+    "vrt":  [(16, 2), (15, 29)],
+    "hrz":  [(2, 15), (28, 15)],
+    "dgn1": [(7, 6), (24, 25)],
+    "dgn2": [(24, 6), (7, 25)],
     "mv":   [(16, 2), (15, 29), (2, 15), (29, 16)],
-    "crs":  [(15, 3), (15, 27), (4, 14), (28, 14)],
+    "crs":  [(16, 3), (16, 27), (4, 15), (28, 15)],
     "bsy":  [(15, 7), (15, 28)],
     "lnk":  [(11, 5)],
-    "hnd":  [(25, 6), (6, 25)],
+    "hnd":  [(24, 6), (7, 25)],
 }
 
 
@@ -246,7 +244,6 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     # fingertip, with per-frame flicker (length + shape wobble) so it reads as
     # live fire. Bright white-hot tip, orange body. Clipped strictly to the
     # shape's opaque body (no halo / outer glow).
-    vecs = FLAME_STYLE.get(name, [(0.0, 0.0)])
     tips = TIPPTS.get(name, [])
     cx, cy = core
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
@@ -258,37 +255,42 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     field = np.zeros((H, W), np.float32)
     # No central base glow: the fire is ONLY the directional tongue(s), so the
     # bright white-hot point lands at the fingertip, not the center.
-    for i, (vx, vy) in enumerate(vecs):
-        if vx == 0.0 and vy == 0.0:
+    for i, (tx, ty) in enumerate(tips):
+        dx0, dy0 = tx - cx, ty - cy
+        reach0 = math.hypot(dx0, dy0)
+        if reach0 < 2.0:
+            dcore = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+            field = np.maximum(field, np.clip(1.0 - dcore / (5.0 * s), 0.0, 1.0) ** 1.6 * 0.6)
             continue
-        # Tip point (fingertip) for this direction.
-        if tips and i < len(tips):
-            tx, ty = tips[i]
-        else:
-            tx, ty = cx + vx * 12, cy + vy * 12
-        reach = math.hypot(tx - cx, ty - cy)
+        # Aim the tongue STRAIGHT at the tip (unit vector core -> tip).
+        vx, vy = dx0 / reach0, dy0 / reach0
         # Flicker the reach a bit (fire tongues lunge and shrink).
         # Always reach the fingertip (no shrinking below the tip); a small
         # lunge past the tip gives the fire a live flicker.
-        reach *= (1.0 + 0.10 * math.sin(2 * math.pi * t + i * 0.7))
+        reach = reach0 * (1.0 + 0.10 * math.sin(2 * math.pi * t + i * 0.7))
         along = (xx - cx) * vx + (yy - cy) * vy
         perp = (xx - cx) * -vy + (yy - cy) * vx
         u = np.clip(along / reach, 0.0, 1.0)     # 0=core .. 1=tip
         # Tongue width: wide at core, tapers to a point at the tip.
         # Narrow fire tongue so the blue shape stays crisp; widens a little at
         # the base, tapers to a bright point at the fingertip.
-        half_w = (3.2 - 2.0 * u) * s
-        # Slight side wobble of the tongue (tongue of fire flicker).
-        wobble = 0.8 * math.sin(2 * math.pi * t + i * 1.3) * u
-        inside_w = np.abs(perp - wobble) <= half_w
+        # Wide at the base so the tongue is solidly filled fire; the tip is
+        # widened to cover each shape's real fingertip zone (crs tips are
+        # narrow cross arms, vrt tips are narrow arrowheads).
+        tip_w = {
+            "mv": 2.6, "crs": 3.6, "vrt": 3.4, "txt": 3.2,
+            "bsy": 2.4, "hrz": 3.0, "alt": 2.4,
+        }.get(name, 1.6)
+        half_w = (3.4 + (tip_w - 3.4) * u) * s
+        # Keep the tongue centered on the core->tip axis (no off-axis drift).
+        inside_w = np.abs(perp) <= half_w
         front = along > -1.5
         body = np.where(front & inside_w, 1.0, 0.0)
-        # Brightness ramps up toward the TIP (the white-hot point), so the
-        # hottest, brightest pixel is at the fingertip, fading to orange at
-        # the core.
+        # Brightness ramps up toward the TIP (white-hot point), dimmer orange
+        # body. Use a smooth ramp so the whole tongue is visible, brightest at
+        # the fingertip.
         ramp = np.clip(u, 0.0, 1.0)
-        # Keep the body moderately lit but let the TIP be the white-hot point.
-        val = body * (0.35 + 0.65 * ramp ** 1.3)
+        val = body * (0.55 + 0.45 * ramp ** 1.5)
         val *= (0.9 + 0.1 * flick)            # overall breathing brightness
         field = np.maximum(field, val)
 
@@ -328,10 +330,9 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     fire_rgb = ramp[..., :3]          # fire color (orange base -> white-hot tip)
     # Amount of fire, zeroed outside the shape so the arrow outline is intact.
     fire_amt = np.where(mask, f2, 0.0)
-    # Blend fire color over the base only where the fire is genuinely bright
-    # (the tongue leading edge / tip), so the blue shape stays visible in the
-    # dimmer parts of the body.
-    w = np.clip(fire_amt * 1.5 - 0.2, 0.0, 1.0)[..., None]
+    # Blend fire color over the base wherever the tongue is present. The LUT
+    # weight already fades at the tongue edges, so `w` is the fire weight.
+    w = fire_amt[..., None]
     rgb = base[..., :3] * (1.0 - w) + fire_rgb * w
     # Alpha: keep the original arrow alpha; only raise opacity where fire is
     # present AND inside the shape (so empty space never becomes opaque).
