@@ -112,26 +112,28 @@ FLAME_STYLE = {
 # 1 = hottest red tip.
 # Warm fire palette. Intensity 0 = white-hot core, 1 = bright orange tip.
 # The tip is kept BRIGHT (not dim) so the flame reads as reaching the fingertip.
-# Solid fire palette: a true flame body (bright, not just light), going from a
-# white-hot core to a vivid orange tip. These are the ACTUAL fire colors.
+# Solid fire palette. Intensity 0 = soft orange base, 1 = the bright white-hot
+# LEADING EDGE (the fingertip of the tongue). A real flame: hot white-yellow
+# tip, orange body, faint ember at the very end.
 _FLAME_STOPS = [
-    (255, 255, 230, 0.95),   # white-hot core
-    (255, 235, 150, 0.92),   # bright yellow
-    (255, 180,  60, 0.90),   # vivid orange
-    (255, 120,  30, 0.85),   # deep orange
-    (230,  60,  20, 0.55),   # red-orange
-    (150,  25,  10, 0.25),   # ember fade
+    (255, 140,  40, 0.70),   # orange body (low intensity)
+    (255, 175,  70, 0.85),   # amber
+    (255, 215, 120, 0.95),   # golden
+    (255, 245, 200, 1.00),   # near-white hot
+    (255, 255, 255, 1.00),   # white-hot leading edge at the tip
 ]
 
 
 def _flame_field(shape, core, vecs, reach, s):
     """Additive flame intensity field over a 32x32 grid.
 
-    For each direction vector v (normalized), build a teardrop anchored at the
-    shape's white CORE and tapering toward the tip, so the flame reaches the
-    end without exceeding it. The center stays bright (white); the tip is the
-    hottest (red). Multiple vectors sum so both/4-way shapes light up all
-    their ends. `s` is the breathing scale.
+    For each direction vector v (normalized), build a flame TONGUE anchored
+    at the shape's white CORE that grows OUTWARD toward the fingertip. The
+    leading edge (at the tip, `along == reach`) is the hottest/brightest; the
+    base near the core is dimmer. This makes the tongue read clearly as
+    "pointing" toward the tip (like a real flame lick), matching the original
+    cursor's flame orientation. Multiple vectors sum so both/4-way shapes
+    light up all their ends. `s` is the breathing scale.
     """
     H, W = shape
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
@@ -141,24 +143,31 @@ def _flame_field(shape, core, vecs, reach, s):
         field = np.clip(1.0 - d / (8.0 * s), 0.0, 1.0) ** 1.6
         return field
     cx, cy = core
-    # Warm radial core glow around the white center (gives "bigger" viewing).
+    # Soft base glow around the core (the flame body, dimmer than the tip).
     dcore = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    field = np.clip(1.0 - dcore / (5.0 * s), 0.0, 1.0) ** 1.4
+    field = np.clip(1.0 - dcore / (4.0 * s), 0.0, 1.0) ** 1.6 * 0.6
     for (vx, vy) in vecs:
         if vx == 0.0 and vy == 0.0:
             continue
         # Distance along +v (toward the tip) and perpendicular.
         along = (xx - cx) * vx + (yy - cy) * vy
         perp = (xx - cx) * -vy + (yy - cy) * vx
-        # Teardrop: wide at the core, narrowing toward the tip.
-        width = np.clip(5.5 - 3.5 * np.clip(along / reach, 0.0, 1.0), 0.8, 5.5) * s
-        # Front half (toward the tip): tapering body, hottest at the very tip.
-        d_front = np.sqrt(((along - reach) ** 2) / 1.0 + (perp / (width + 0.5)) ** 2)
-        front = np.clip(1.0 - d_front / (reach * 1.05), 0.0, 1.0) ** 1.2
-        # Back half (opposite the tip): only a small back-bleed (keeps core lit).
-        d_back = np.sqrt(along * along + (perp * 0.7) ** 2)
-        back = np.clip(1.0 - d_back / (3.6 * s), 0.0, 1.0) ** 1.7 * 0.45
-        val = np.where(along < 0.0, back, front)
+        # Teardrop tongue: narrow base at the core, widening then tapering to
+        # a hot point at the tip. Width peaks mid-length.
+        along_c = np.clip(along / reach, 0.0, 1.0)
+        width = np.clip(2.0 + 4.0 * np.sin(np.pi * along_c), 0.6, 6.0) * s
+        # Inside the tongue? Use a teardrop distance (elliptical) so the shape
+        # is widest in the middle and pointed at both the core and the tip.
+        d_tongue = np.sqrt(((along - reach * 0.5) / (reach * 0.6)) ** 2 +
+                           (perp / (width + 0.6)) ** 2)
+        inside = np.clip(1.0 - d_tongue, 0.0, 1.0)
+        # Brightness: peaks at the TIP (along_c -> 1), ramps up from the base.
+        tip_hot = 0.55 + 0.45 * along_c
+        val = np.where(along < 0.0, 0.0, inside * tip_hot)
+        # A short back-bleed behind the core so the base is not a hard cut.
+        d_back = np.sqrt(along * along + (perp * 0.8) ** 2)
+        back = np.clip(1.0 - d_back / (3.0 * s), 0.0, 1.0) ** 1.7 * 0.35
+        val = np.maximum(val, back)
         field = np.maximum(field, val)
     return field
 
@@ -224,22 +233,15 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     reach = 19.0 * s
     field = _flame_field((H, W), core, wvecs, reach, s)
 
-    # Clip the flame so it never extends past the shape silhouette margin.
-    inside = a > 40
-    # Allow a 2px overshoot beyond the silhouette for a soft gradient edge.
-    from PIL import ImageFilter as _IF
-    m = inside.astype(np.uint8)
-    # 2px dilation via shift-or (avoids MaxFilter, which is broken in this PIL).
-    mask = m.copy()
-    for oy in (-2, -1, 0, 1, 2):
-        for ox in (-2, -1, 0, 1, 2):
-            if ox * ox + oy * oy > 2 * 2:
-                continue
-            sh = np.roll(np.roll(m, oy, axis=0), ox, axis=1)
-            mask = np.maximum(mask, sh)
+    # Clip the flame STRICTLY to the original arrow's OPAQUE body so the fire
+    # never bleeds into empty space or the semi-transparent edge -> no halo /
+    # shadow / outer glow. Anything that was not solidly opaque in the source
+    # stays exactly as it was.
+    mask = a >= 128
     field = np.where(mask, field, 0.0)
 
     # Smooth the field so the gradient reads as fire (soft), not noise.
+    from PIL import ImageFilter as _IF
     fld_img = Image.fromarray((field * 255).astype(np.uint8), "L").filter(
         _IF.GaussianBlur(1.1)
     )
@@ -259,19 +261,19 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     ramp = lut[idx]  # (H,W,4): rgb + weight
     inten = ramp[..., 3]
 
-    # The fire is a SEPARATE bright teardrop drawn over the cursor. Where the
-    # fire is present, it REPLACES the base with the fire color (solid flame),
-    # and fades out to the base at its edge. This avoids the violet "shadow"
-    # (additive light over dark blue -> purple) and reads as a real 🔥.
+    # The fire is drawn ONLY on the shape's own pixels (mask), replacing the
+    # warm-core region with a solid fire color that fades to the original at
+    # the arrow's edge. Everything outside the arrow is left byte-identical,
+    # so there is NO halo / shadow / outer glow.
     base = rgba.astype(np.float32)
-    fire_rgb = ramp[..., :3]          # solid fire color (white core -> orange tip)
-    fire_amt = f2                    # 0..1 how much fire at this pixel
-    # Blend fire color over the base by amount; alpha ramps up with the fire so
-    # the tongue is solid, the edge is soft, and there is no dark halo.
+    fire_rgb = ramp[..., :3]          # fire color (orange base -> white-hot tip)
+    # Amount of fire, zeroed outside the shape so the arrow outline is intact.
+    fire_amt = np.where(mask, f2, 0.0)
     w = fire_amt[..., None]
     rgb = base[..., :3] * (1.0 - w) + fire_rgb * w
-    # Opacity: base opacity, boosted to solid inside the fire body.
-    fire_alpha = np.clip(fire_amt * 255.0, 0, 255)
+    # Alpha: keep the original arrow alpha; only raise opacity where fire is
+    # present AND inside the shape (so empty space never becomes opaque).
+    fire_alpha = np.where(mask, np.clip(fire_amt * 255.0, 0, 255), base[..., 3])
     alpha = np.clip(np.maximum(base[..., 3], fire_alpha), 0, 255)
     out = np.concatenate([rgb, alpha[..., None]], axis=-1)
 
