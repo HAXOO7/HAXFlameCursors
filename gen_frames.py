@@ -136,12 +136,14 @@ TIPPTS = {
 # Solid fire palette. Intensity 0 = soft orange base, 1 = the bright white-hot
 # LEADING EDGE (the fingertip of the tongue). A real flame: hot white-yellow
 # tip, orange body, faint ember at the very end.
+# Symmetric fire palette for the breathing central blob. Intensity 0 = the
+# flame edge (soft orange/amber), 1 = the white-hot center.
 _FLAME_STOPS = [
-    (255, 140,  40, 0.70),   # orange body (low intensity)
-    (255, 175,  70, 0.85),   # amber
-    (255, 215, 120, 0.95),   # golden
-    (255, 245, 200, 1.00),   # near-white hot
-    (255, 255, 255, 1.00),   # white-hot leading edge at the tip
+    (255, 120,  30, 0.55),   # soft orange edge
+    (255, 160,  50, 0.75),   # amber
+    (255, 205, 110, 0.90),   # golden
+    (255, 240, 190, 0.98),   # near-white
+    (255, 255, 255, 1.00),   # white-hot center
 ]
 
 
@@ -233,32 +235,22 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     """
     H, W = rgba.shape[:2]
     out = rgba.copy().astype(np.float32)
-    vecs = FLAME_STYLE.get(name, [(0.0, 0.0)])
-
-    # Anchor: the shape's white hot CORE (from split_glow) so the flame stays
-    # centered on the original flame, not the whole silhouette.
     a = rgba[..., 3]
     ys, xs = np.where(a > 40)
     core = (float(core[0]), float(core[1]))
 
     # Breathing: radius and brightness oscillate gently over the frame cycle.
     s = 0.85 + 0.25 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
-    # Subtle tongue wobble: nudge each direction vector a hair side-to-side.
-    wob = 0.10 * math.sin(2 * math.pi * t)
-    cosw, sinw = math.cos(wob), math.sin(wob)
-    wvecs = []
-    for (vx, vy) in vecs:
-        if vx == 0.0 and vy == 0.0:
-            wvecs.append((0.0, 0.0))
-        else:
-            wvecs.append((vx * cosw - vy * sinw, vx * sinw + vy * cosw))
+    cx, cy = core
 
-    # How far the flame tongue reaches from the core toward each tip.
-    # Reach the fingertip: compute the core->tip distance for each direction so
-    # the tongue ends exactly at the pointer's tip (no overshoot), scaled by
-    # breathing. `TIPPTS` holds the real fingertip(s) per cursor.
-    tips = TIPPTS.get(name, None)
-    field = _flame_field((H, W), core, wvecs, s, tips)
+    # A single SYMMETRIC round flame blob at the core (platform model): it
+    # breathes -- radius and peak brightness grow then shrink over the cycle.
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    radius = 6.0 * s
+    field = np.clip(1.0 - d / radius, 0.0, 1.0) ** 1.7
+    peak = 0.55 + 0.45 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
+    field = field * peak
 
     # Clip the flame STRICTLY to the original arrow's OPAQUE body so the fire
     # never bleeds into empty space or the semi-transparent edge -> no halo /
