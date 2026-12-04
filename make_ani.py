@@ -52,7 +52,8 @@ if __name__ == "__main__":
     for slot, name in MAPPING.items():
         rgba = G.load_rgba(os.path.join(G.SRC, name + ".cur"))
         blue, warm, core = G.split_glow(rgba)
-        frames = [G.render_frame(rgba, blue, warm, core, t / 16) for t in range(16)]
+        hs = G.HOTSPOT[name]
+        frames = [G.render_frame(rgba, blue, warm, core, t / 16, name, hs) for t in range(16)]
         out = os.path.join("C:/Windows/Cursors/HAXFlame", slot + ".ani")
         sz = encode_ani(frames, out)
         print(f"  {slot}.ani: {sz} bytes")

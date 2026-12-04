@@ -14,3 +14,7 @@ Thumbs.db
 out/verify*.png
 out/size_compare.png
 out/roundtrip_*.png
+out/dir_*.png
+out/directions.png
+out/preview*.png
+out/preview_*.png

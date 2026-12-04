@@ -68,35 +68,210 @@ def split_glow(rgba):
     return blue, warm, (cx, cy)
 
 
-def render_frame(rgba, blue, warm, core, t):
-    """Re-render only the warm glow at phase t in [0,1). Blue frozen."""
-    out = rgba.copy()
+# Per-cursor flame direction and style.
+# Each entry: list of normalized direction vectors the flame reaches toward.
+# The flame is an ADDITIVE field over the full 32x32 image, anchored at the
+# shape's centroid and biased so the warm glow extends toward each listed
+# end/tip. A vector (0,0) means "keep a central core" (no outward tongue).
+# Arrows: outward tongue toward the real fingertip (top of shape, NOT the
+# embedded hotspot which is mid-shape). I-beam/vertical: up+down. Diagonals:
+# both diagonal ends. Cross/move: all 4 cardinals. Hourglass/link/hand: toward
+# their two ends or the fingertip.
+FLAME_STYLE = {
+    # Arrows: tongue toward the real fingertip (top-left of shape).
+    "pntr":  [( -0.45, -0.90)],
+    "hlp":   [( -0.45, -0.90)],
+    "wrk":   [( -0.45, -0.90)],
+    "unvl":  [( -0.45, -0.90)],
+    "alt":   [(0.0, -1.0)],          # up-arrow: tongue straight up
+    # I-beam / vertical: up and down
+    "txt":   [(0.0, -1.0), (0.0, 1.0)],
+    "vrt":   [(0.0, -1.0), (0.0, 1.0)],
+    # Horizontal: left and right
+    "hrz":   [(-1.0, 0.0), (1.0, 0.0)],
+    # Diagonal double-arrows: both diagonal ends
+    "dgn1":  [(-0.71, -0.71), (0.71, 0.71)],
+    "dgn2":  [(-0.71, 0.71), (0.71, -0.71)],
+    # Move / cross: four cardinals
+    "mv":    [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)],
+    "crs":   [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)],
+    # Hourglass: two ends (top + bottom)
+    "bsy":   [(0.0, -1.0), (0.0, 1.0)],
+    # Link (diagonal rod): both ends
+    "lnk":   [(0.71, -0.71), (-0.71, 0.71)],
+    # Hand: toward the fingertip
+    "hnd":   [(0.35, -0.94)],
+}
+
+
+# Warm/cool flame palette (RGB only; alpha is driven separately by intensity).
+# Index 0 = deep core (almost black, for the hottest center), then yellow,
+# orange, then fading to red at the tips.
+# Warm tip palette. The hot center is kept WHITE (original look); only the
+# directional tips warm up toward orange/red. Intensity 0 = white core,
+# 1 = hottest red tip.
+_FLAME_STOPS = [
+    (255, 255, 255, 0.00),   # white hot center (kept bright)
+    (255, 252, 220, 0.45),   # warm white-gold core glow
+    (255, 200, 100, 0.70),   # gold
+    (255, 140,  45, 0.60),   # orange
+    (215,  70,  18, 0.40),   # deep orange-red
+    (120,  30,  10, 0.14),   # ember fade
+]
+
+
+def _flame_field(shape, core, vecs, reach, s):
+    """Additive flame intensity field over a 32x32 grid.
+
+    For each direction vector v (normalized), build a teardrop anchored at the
+    shape's white CORE and tapering toward the tip, so the flame reaches the
+    end without exceeding it. The center stays bright (white); the tip is the
+    hottest (red). Multiple vectors sum so both/4-way shapes light up all
+    their ends. `s` is the breathing scale.
+    """
+    H, W = shape
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    field = np.zeros(shape, np.float32)
+    if not vecs:
+        d = np.sqrt((xx - core[0]) ** 2 + (yy - core[1]) ** 2)
+        field = np.clip(1.0 - d / (8.0 * s), 0.0, 1.0) ** 1.6
+        return field
     cx, cy = core
-    s = 0.90 + 0.18 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
-    dx = 0.5 * math.sin(2 * math.pi * t)
-    dy = -0.5 * math.cos(2 * math.pi * t)
-    fx, fy = cx + dx, cy + dy
+    # Warm radial core glow around the white center (gives "bigger" viewing).
+    dcore = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    field = np.clip(1.0 - dcore / (5.0 * s), 0.0, 1.0) ** 1.4
+    for (vx, vy) in vecs:
+        if vx == 0.0 and vy == 0.0:
+            continue
+        # Distance along +v (toward the tip) and perpendicular.
+        along = (xx - cx) * vx + (yy - cy) * vy
+        perp = (xx - cx) * -vy + (yy - cy) * vx
+        # Teardrop: wide at the core, narrowing toward the tip.
+        width = np.clip(5.5 - 3.5 * np.clip(along / reach, 0.0, 1.0), 0.8, 5.5) * s
+        # Front half (toward the tip): tapering body, hottest at the very tip.
+        d_front = np.sqrt(((along - reach) ** 2) / 1.0 + (perp / (width + 0.5)) ** 2)
+        front = np.clip(1.0 - d_front / (reach * 1.05), 0.0, 1.0) ** 1.2
+        # Back half (opposite the tip): only a small back-bleed (keeps core lit).
+        d_back = np.sqrt(along * along + (perp * 0.7) ** 2)
+        back = np.clip(1.0 - d_back / (3.6 * s), 0.0, 1.0) ** 1.7 * 0.45
+        val = np.where(along < 0.0, back, front)
+        field = np.maximum(field, val)
+    return field
 
-    if warm.sum() == 0:
-        return out
-    ys, xs = np.where(warm)
-    py, px = ys.astype(np.float32), xs.astype(np.float32)
-    R0 = max(float(np.abs(px - cx).max()) + 1.0, 1.0)
-    d_orig = np.sqrt((px - cx) ** 2 + (py - cy) ** 2)
-    base = np.clip(1.0 - d_orig / (R0 * 1.15), 0.0, 1.0) ** 1.6
-    d_now = np.sqrt((px - fx) ** 2 + (py - fy) ** 2) / s
-    field = np.maximum(base * 0.25, np.clip(1.0 - d_now / R0, 0.0, 1.0))
 
-    col = out[ys, xs].astype(np.float32)
-    bright = 0.70 + 0.55 * field
-    newrgb = np.clip(col[..., :3] * bright[..., None], 0, 255).astype(np.uint8)
-    newa = np.clip(col[..., 3] * (0.7 + 0.5 * field), 0, 255).astype(np.uint8)
-    out[ys, xs] = np.concatenate([newrgb, newa[..., None]], axis=1)
+def _sample_palette(x):
+    """Map intensity x in [0,1] to (r,g,b,weight)."""
+    stops = _FLAME_STOPS
+    if x <= 0:
+        return np.zeros(3, np.float32), 0.0
+    if x >= 1:
+        r, g, b, w = stops[-1]
+        c = np.array([r, g, b], np.float32)
+        return np.array(c, np.float32), w
+    # find bracketing stops
+    for i in range(len(stops) - 1):
+        sa, sb = stops[i], stops[i + 1]
+        xa, xb = sa[0], sb[0]
+        if xa <= x <= xb:
+            f = (x - xa) / (xb - xa + 1e-6)
+            ca = np.array(sa[1:4], np.float32)
+            cb = np.array(sb[1:4], np.float32)
+            c = ca * (1 - f) + cb * f
+            w = sa[4 - 1] * (1 - f) + sb[4 - 1] * f
+            return c, w
+    r, g, b, w = stops[-1]
+    return np.array([r, g, b], np.float32), w
 
-    img = Image.fromarray(out, "RGBA").filter(ImageFilter.GaussianBlur(0.8))
-    out = np.asarray(img).copy()
-    out[blue] = rgba[blue]
-    return out
+
+def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
+    """Render one animation frame for cursor `name` at phase t in [0,1).
+
+    The warm flame is re-drawn as an additive directional field that follows
+    the real silhouette: anchored at the shape's centroid and reaching toward
+    each listed end/tip (tip, both, 4-way, etc.) without exceeding it.
+    Breathing pulse (radius + brightness) + tiny tongue wobble; no flicker.
+    The frozen blue shape pixels are restored on top so edges stay crisp.
+    """
+    H, W = rgba.shape[:2]
+    out = rgba.copy().astype(np.float32)
+    vecs = FLAME_STYLE.get(name, [(0.0, 0.0)])
+
+    # Anchor: the shape's white hot CORE (from split_glow) so the flame stays
+    # centered on the original flame, not the whole silhouette.
+    a = rgba[..., 3]
+    ys, xs = np.where(a > 40)
+    core = (float(core[0]), float(core[1]))
+
+    # Breathing: radius and brightness oscillate gently over the frame cycle.
+    s = 0.85 + 0.25 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
+    # Subtle tongue wobble: nudge each direction vector a hair side-to-side.
+    wob = 0.10 * math.sin(2 * math.pi * t)
+    cosw, sinw = math.cos(wob), math.sin(wob)
+    wvecs = []
+    for (vx, vy) in vecs:
+        if vx == 0.0 and vy == 0.0:
+            wvecs.append((0.0, 0.0))
+        else:
+            wvecs.append((vx * cosw - vy * sinw, vx * sinw + vy * cosw))
+
+    # How far the flame tongue reaches from the core toward each tip.
+    reach = 17.0 * s
+    field = _flame_field((H, W), core, wvecs, reach, s)
+
+    # Clip the flame so it never extends past the shape silhouette margin.
+    inside = a > 40
+    # Allow a 2px overshoot beyond the silhouette for a soft gradient edge.
+    from PIL import ImageFilter as _IF
+    m = inside.astype(np.uint8)
+    # 2px dilation via shift-or (avoids MaxFilter, which is broken in this PIL).
+    mask = m.copy()
+    for oy in (-2, -1, 0, 1, 2):
+        for ox in (-2, -1, 0, 1, 2):
+            if ox * ox + oy * oy > 2 * 2:
+                continue
+            sh = np.roll(np.roll(m, oy, axis=0), ox, axis=1)
+            mask = np.maximum(mask, sh)
+    field = np.where(mask, field, 0.0)
+
+    # Smooth the field so the gradient reads as fire (soft), not noise.
+    fld_img = Image.fromarray((field * 255).astype(np.uint8), "L").filter(
+        _IF.GaussianBlur(1.1)
+    )
+    f2 = np.asarray(fld_img).astype(np.float32) / 255.0
+    # Re-apply the mask so nothing bleeds off the silhouette.
+    f2 = np.where(mask, f2, 0.0)
+
+    # Sample the palette per-pixel (intensity-driven color ramp).
+    # Vectorized sampling: evaluate color ramp on a small lookup table.
+    lut_n = 256
+    luts = []
+    for x in np.linspace(0.0, 1.0, lut_n):
+        c, w = _sample_palette(float(x))
+        luts.append(np.concatenate([c, [w]]))
+    lut = np.array(luts, dtype=np.float32)
+    idx = np.clip((f2 * (lut_n - 1)).astype(np.int32), 0, lut_n - 1)
+    ramp = lut[idx]  # (H,W,4): rgb + weight
+    inten = ramp[..., 3]
+
+    # Additive flame: start from the frozen base, add flame where the field is.
+    base = rgba.astype(np.float32)
+    # The ramp already encodes a white-center -> hot-tip color gradient.
+    # Mix the flame color over the base: near the core keep it bright/white,
+    # toward the tips let the orange-red ramp show so the ends read as fire.
+    ramprgb = ramp[..., :3]
+    mix = inten[..., None] * 1.4
+    rgb = np.clip(base[..., :3] * (1.0 - np.clip(mix, 0.0, 0.85)) + ramprgb * mix, 0, 255)
+    # Brighten the hot core a touch (the white center should glow).
+    core_boost = np.clip(1.0 - f2 / 0.35, 0.0, 1.0) * 0.5
+    rgb = np.clip(rgb + core_boost[..., None] * np.array([30, 30, 20], np.float32), 0, 255)
+    alpha = np.clip(np.maximum(base[..., 3], inten * 255.0 * 1.0), 0, 255)
+    out = np.concatenate([rgb, alpha[:, :, None]], axis=-1)
+
+    # Restore the frozen blue shape pixels on top (crisp outlines, no flicker).
+    out_img = Image.fromarray(out.astype(np.uint8), "RGBA")
+    out_img = np.array(out_img)
+    out_img[blue] = rgba[blue]
+    return out_img
 
 
 def upscale_rgba(rgba, size):
@@ -178,11 +353,12 @@ def make_gif(frames, name, outdir):
 def generate(name, outdir):
     rgba = load_rgba(os.path.join(SRC, f"{name}.cur"))
     blue, warm, core = split_glow(rgba)
-    frames = [render_frame(rgba, blue, warm, core, t / NFRAMES) for t in range(NFRAMES)]
+    hs = HOTSPOT[name]
+    frames = [render_frame(rgba, blue, warm, core, t / NFRAMES, name, hs)
+              for t in range(NFRAMES)]
     make_gif(frames, name, outdir)
     for size in SIZES:
-        write_cur(frames, os.path.join(outdir, f"{size}", f"{name}.cur"),
-                  HOTSPOT[name], size)
+        write_cur(frames, os.path.join(outdir, f"{size}", f"{name}.cur"), hs, size)
     return frames
 
 

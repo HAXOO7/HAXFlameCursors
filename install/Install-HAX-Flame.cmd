@@ -15,7 +15,7 @@ echo.
 if "%RC%"=="0" (
   echo  Done. Select "HAXFlame" in Settings ^> Mouse ^> Scheme.
 ) else (
-  echo  Error (code %RC%). Check that out\32\ exists.
+  echo  Error (code %RC%). Check that pkg\HAXFlame\ has .ani files.
 )
 echo.
 pause
