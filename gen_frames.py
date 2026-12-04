@@ -341,7 +341,10 @@ def write_cur(frames32, out_path, hotspot32, size):
         big = upscale_rgba(f, size)
         bgra = np.ascontiguousarray(
             np.dstack([big[..., 2], big[..., 1], big[..., 0], big[..., 3]])
-        ).tobytes()
+        )
+        # Flip vertically so the image sits in the lower buffer rows, matching
+        # how Windows stores/renders cursor images (same as the reference .ani).
+        bgra = np.ascontiguousarray(bgra[::-1]).tobytes()
         am = _and_mask(big[..., 3])
         icor = struct.pack(
             "<BBBBHHHLLL",

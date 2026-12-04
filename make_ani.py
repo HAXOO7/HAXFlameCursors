@@ -21,7 +21,12 @@ def encode_ani(rgba_frames, out_path, nframes=6):
         rgba = rgba_frames[fi]
         bgra = np.ascontiguousarray(
             np.dstack([rgba[...,2], rgba[...,1], rgba[...,0], rgba[...,3]])
-        ).tobytes()
+        )
+        # The reference platform .ani stores the image so the body sits in the
+        # LOWER buffer rows (Windows renders it top-down). Our frames are
+        # top-down in numpy, so flip vertically before packing.
+        bgra = bgra[::-1]
+        bgra = np.ascontiguousarray(bgra).tobytes()
         and_mask = b"\x00" * and_bytes
         bmp_hdr = struct.pack("<IiiHHIIiiII", 40, w, h*2, 1, 32, 0, img_size, 0, 0, 0, 0)
         cur_data = bmp_hdr + bgra + and_mask
