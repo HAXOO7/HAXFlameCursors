@@ -69,21 +69,21 @@ def split_glow(rgba):
 
 
 # Per-cursor flame direction and style.
-# Each entry: list of normalized direction vectors the flame reaches toward.
-# The flame is an ADDITIVE field over the full 32x32 image, anchored at the
-# shape's centroid and biased so the warm glow extends toward each listed
-# end/tip. A vector (0,0) means "keep a central core" (no outward tongue).
-# Arrows: outward tongue toward the real fingertip (top of shape, NOT the
-# embedded hotspot which is mid-shape). I-beam/vertical: up+down. Diagonals:
-# both diagonal ends. Cross/move: all 4 cardinals. Hourglass/link/hand: toward
-# their two ends or the fingertip.
+# Each entry: list of normalized direction vectors the fire tongue reaches
+# toward. The flame is a fire teardrop anchored at the shape's white core and
+# extending OUTWARD to (but not past) the listed fingertip(s). A vector (0,0)
+# means keep a central core only. Directions below are reverse-engineered from
+# the real fingertip of each pointer (see _tip.py dump):
+#   arrows tip upper-left, hnd fingertip upper-right, lnk diagonal ends,
+#   txt/vrt/bsy top+bottom, hrz left+right, dgn both diagonals, mv/crs 4-way.
 FLAME_STYLE = {
-    # Arrows: tongue toward the real fingertip (top-left of shape).
-    "pntr":  [( -0.45, -0.90)],
-    "hlp":   [( -0.45, -0.90)],
-    "wrk":   [( -0.45, -0.90)],
-    "unvl":  [( -0.45, -0.90)],
-    "alt":   [(0.0, -1.0)],          # up-arrow: tongue straight up
+    # Arrows: fire reaches the upper-left tip of the pointer.
+    "pntr":  [(-0.60, -0.80)],
+    "hlp":   [(-0.60, -0.80)],
+    "wrk":   [(-0.60, -0.80)],
+    "unvl":  [(-0.60, -0.80)],
+    # Up-arrow (alt): flame straight up to the top tip.
+    "alt":   [(0.0, -1.0)],
     # I-beam / vertical: up and down
     "txt":   [(0.0, -1.0), (0.0, 1.0)],
     "vrt":   [(0.0, -1.0), (0.0, 1.0)],
@@ -99,8 +99,8 @@ FLAME_STYLE = {
     "bsy":   [(0.0, -1.0), (0.0, 1.0)],
     # Link (diagonal rod): both ends
     "lnk":   [(0.71, -0.71), (-0.71, 0.71)],
-    # Hand: toward the fingertip
-    "hnd":   [(0.35, -0.94)],
+    # Hand: fire reaches the fingertip (upper-right).
+    "hnd":   [(0.60, -0.80)],
 }
 
 
@@ -110,13 +110,17 @@ FLAME_STYLE = {
 # Warm tip palette. The hot center is kept WHITE (original look); only the
 # directional tips warm up toward orange/red. Intensity 0 = white core,
 # 1 = hottest red tip.
+# Warm fire palette. Intensity 0 = white-hot core, 1 = bright orange tip.
+# The tip is kept BRIGHT (not dim) so the flame reads as reaching the fingertip.
+# Solid fire palette: a true flame body (bright, not just light), going from a
+# white-hot core to a vivid orange tip. These are the ACTUAL fire colors.
 _FLAME_STOPS = [
-    (255, 255, 255, 0.00),   # white hot center (kept bright)
-    (255, 252, 220, 0.45),   # warm white-gold core glow
-    (255, 200, 100, 0.70),   # gold
-    (255, 140,  45, 0.60),   # orange
-    (215,  70,  18, 0.40),   # deep orange-red
-    (120,  30,  10, 0.14),   # ember fade
+    (255, 255, 230, 0.95),   # white-hot core
+    (255, 235, 150, 0.92),   # bright yellow
+    (255, 180,  60, 0.90),   # vivid orange
+    (255, 120,  30, 0.85),   # deep orange
+    (230,  60,  20, 0.55),   # red-orange
+    (150,  25,  10, 0.25),   # ember fade
 ]
 
 
@@ -215,7 +219,9 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
             wvecs.append((vx * cosw - vy * sinw, vx * sinw + vy * cosw))
 
     # How far the flame tongue reaches from the core toward each tip.
-    reach = 17.0 * s
+    # Reach all the way to the fingertip. Tips sit ~16-18px from the core, so
+    # use a long reach; the silhouette mask clips any overshoot.
+    reach = 19.0 * s
     field = _flame_field((H, W), core, wvecs, reach, s)
 
     # Clip the flame so it never extends past the shape silhouette margin.
@@ -253,19 +259,21 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     ramp = lut[idx]  # (H,W,4): rgb + weight
     inten = ramp[..., 3]
 
-    # Additive flame: start from the frozen base, add flame where the field is.
+    # The fire is a SEPARATE bright teardrop drawn over the cursor. Where the
+    # fire is present, it REPLACES the base with the fire color (solid flame),
+    # and fades out to the base at its edge. This avoids the violet "shadow"
+    # (additive light over dark blue -> purple) and reads as a real 🔥.
     base = rgba.astype(np.float32)
-    # The ramp already encodes a white-center -> hot-tip color gradient.
-    # Mix the flame color over the base: near the core keep it bright/white,
-    # toward the tips let the orange-red ramp show so the ends read as fire.
-    ramprgb = ramp[..., :3]
-    mix = inten[..., None] * 1.4
-    rgb = np.clip(base[..., :3] * (1.0 - np.clip(mix, 0.0, 0.85)) + ramprgb * mix, 0, 255)
-    # Brighten the hot core a touch (the white center should glow).
-    core_boost = np.clip(1.0 - f2 / 0.35, 0.0, 1.0) * 0.5
-    rgb = np.clip(rgb + core_boost[..., None] * np.array([30, 30, 20], np.float32), 0, 255)
-    alpha = np.clip(np.maximum(base[..., 3], inten * 255.0 * 1.0), 0, 255)
-    out = np.concatenate([rgb, alpha[:, :, None]], axis=-1)
+    fire_rgb = ramp[..., :3]          # solid fire color (white core -> orange tip)
+    fire_amt = f2                    # 0..1 how much fire at this pixel
+    # Blend fire color over the base by amount; alpha ramps up with the fire so
+    # the tongue is solid, the edge is soft, and there is no dark halo.
+    w = fire_amt[..., None]
+    rgb = base[..., :3] * (1.0 - w) + fire_rgb * w
+    # Opacity: base opacity, boosted to solid inside the fire body.
+    fire_alpha = np.clip(fire_amt * 255.0, 0, 255)
+    alpha = np.clip(np.maximum(base[..., 3], fire_alpha), 0, 255)
+    out = np.concatenate([rgb, alpha[..., None]], axis=-1)
 
     # Restore the frozen blue shape pixels on top (crisp outlines, no flicker).
     out_img = Image.fromarray(out.astype(np.uint8), "RGBA")
