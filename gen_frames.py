@@ -97,15 +97,18 @@ FLAME_STYLE = {
     "crs":   [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)],
     # Hourglass: two ends (top + bottom)
     "bsy":   [(0.0, -1.0), (0.0, 1.0)],
-    # Link (diagonal rod): both ends
-    "lnk":   [(0.71, -0.71), (-0.71, 0.71)],
-    # Hand: fire reaches the fingertip (upper-right).
-    "hnd":   [(0.60, -0.80)],
+    # Hand/pointer (lnk): fire reaches the top fingertip.
+    "lnk":   [(0.10, -1.0)],
+    # Diagonal link rod (hnd): both ends (NE + SW).
+    "hnd":   [(0.71, -0.71), (-0.71, 0.71)],
 }
 
 # Real fingertip(s) per cursor, in 32x32 source coords (y grows downward).
 # The flame tongue grows from the white core to exactly this point. Reverse-
 # engineered from the source silhouette (see out/tip_check.png).
+# Fingertip(s) per cursor, reverse-engineered from the source silhouette.
+# lnk = the hand/pointer (one fingertip, top). hnd = the diagonal link rod
+# (two ends, NE + SW). The rest follow each shape's real pointing end(s).
 TIPPTS = {
     "pntr": [(4, 6)],
     "hlp":  [(4, 6)],
@@ -120,8 +123,8 @@ TIPPTS = {
     "mv":   [(16, 2), (15, 29), (2, 15), (29, 16)],
     "crs":  [(15, 3), (15, 27), (4, 14), (28, 14)],
     "bsy":  [(15, 7), (15, 28)],
-    "lnk":  [(25, 6), (6, 25)],
-    "hnd":  [(21, 5)],
+    "lnk":  [(11, 5)],
+    "hnd":  [(25, 6), (6, 25)],
 }
 
 
@@ -239,18 +242,55 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     ys, xs = np.where(a > 40)
     core = (float(core[0]), float(core[1]))
 
-    # Breathing: radius and brightness oscillate gently over the frame cycle.
-    s = 0.85 + 0.25 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
+    # Directional fire tongue: grows from the white core to the real
+    # fingertip, with per-frame flicker (length + shape wobble) so it reads as
+    # live fire. Bright white-hot tip, orange body. Clipped strictly to the
+    # shape's opaque body (no halo / outer glow).
+    vecs = FLAME_STYLE.get(name, [(0.0, 0.0)])
+    tips = TIPPTS.get(name, [])
     cx, cy = core
-
-    # A single SYMMETRIC round flame blob at the core (platform model): it
-    # breathes -- radius and peak brightness grow then shrink over the cycle.
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    radius = 6.0 * s
-    field = np.clip(1.0 - d / radius, 0.0, 1.0) ** 1.7
-    peak = 0.55 + 0.45 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
-    field = field * peak
+
+    # Per-frame flicker (deterministic, smooth -- no strobe): each tongue's
+    # reach and width wobble a little; overall brightness breathes.
+    s = 0.88 + 0.18 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
+    flick = 0.5 - 0.5 * math.cos(2 * math.pi * t * 1.0)
+    field = np.zeros((H, W), np.float32)
+    # No central base glow: the fire is ONLY the directional tongue(s), so the
+    # bright white-hot point lands at the fingertip, not the center.
+    for i, (vx, vy) in enumerate(vecs):
+        if vx == 0.0 and vy == 0.0:
+            continue
+        # Tip point (fingertip) for this direction.
+        if tips and i < len(tips):
+            tx, ty = tips[i]
+        else:
+            tx, ty = cx + vx * 12, cy + vy * 12
+        reach = math.hypot(tx - cx, ty - cy)
+        # Flicker the reach a bit (fire tongues lunge and shrink).
+        # Always reach the fingertip (no shrinking below the tip); a small
+        # lunge past the tip gives the fire a live flicker.
+        reach *= (1.0 + 0.10 * math.sin(2 * math.pi * t + i * 0.7))
+        along = (xx - cx) * vx + (yy - cy) * vy
+        perp = (xx - cx) * -vy + (yy - cy) * vx
+        u = np.clip(along / reach, 0.0, 1.0)     # 0=core .. 1=tip
+        # Tongue width: wide at core, tapers to a point at the tip.
+        # Narrow fire tongue so the blue shape stays crisp; widens a little at
+        # the base, tapers to a bright point at the fingertip.
+        half_w = (3.2 - 2.0 * u) * s
+        # Slight side wobble of the tongue (tongue of fire flicker).
+        wobble = 0.8 * math.sin(2 * math.pi * t + i * 1.3) * u
+        inside_w = np.abs(perp - wobble) <= half_w
+        front = along > -1.5
+        body = np.where(front & inside_w, 1.0, 0.0)
+        # Brightness ramps up toward the TIP (the white-hot point), so the
+        # hottest, brightest pixel is at the fingertip, fading to orange at
+        # the core.
+        ramp = np.clip(u, 0.0, 1.0)
+        # Keep the body moderately lit but let the TIP be the white-hot point.
+        val = body * (0.35 + 0.65 * ramp ** 1.3)
+        val *= (0.9 + 0.1 * flick)            # overall breathing brightness
+        field = np.maximum(field, val)
 
     # Clip the flame STRICTLY to the original arrow's OPAQUE body so the fire
     # never bleeds into empty space or the semi-transparent edge -> no halo /
@@ -262,7 +302,7 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     # Smooth the field so the gradient reads as fire (soft), not noise.
     from PIL import ImageFilter as _IF
     fld_img = Image.fromarray((field * 255).astype(np.uint8), "L").filter(
-        _IF.GaussianBlur(1.1)
+        _IF.GaussianBlur(0.6)
     )
     f2 = np.asarray(fld_img).astype(np.float32) / 255.0
     # Re-apply the mask so nothing bleeds off the silhouette.
@@ -288,7 +328,10 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     fire_rgb = ramp[..., :3]          # fire color (orange base -> white-hot tip)
     # Amount of fire, zeroed outside the shape so the arrow outline is intact.
     fire_amt = np.where(mask, f2, 0.0)
-    w = fire_amt[..., None]
+    # Blend fire color over the base only where the fire is genuinely bright
+    # (the tongue leading edge / tip), so the blue shape stays visible in the
+    # dimmer parts of the body.
+    w = np.clip(fire_amt * 1.5 - 0.2, 0.0, 1.0)[..., None]
     rgb = base[..., :3] * (1.0 - w) + fire_rgb * w
     # Alpha: keep the original arrow alpha; only raise opacity where fire is
     # present AND inside the shape (so empty space never becomes opaque).
@@ -296,10 +339,15 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
     alpha = np.clip(np.maximum(base[..., 3], fire_alpha), 0, 255)
     out = np.concatenate([rgb, alpha[..., None]], axis=-1)
 
-    # Restore the frozen blue shape pixels on top (crisp outlines, no flicker).
-    out_img = Image.fromarray(out.astype(np.uint8), "RGBA")
-    out_img = np.array(out_img)
-    out_img[blue] = rgba[blue]
+    # Keep the blue shape crisp, but where the fire tongue is present let the
+    # fire show through (so it truly reaches the fingertip). Restore blue only
+    # where the fire is faint; where fire is bright, the flame color wins.
+    out_img = out.astype(np.uint8)
+    # Let the fire show through wherever it exists so the tongue truly reaches
+    # the fingertip; only restore the crisp blue outline where there's no fire.
+    fire_present = f2 > 0.08
+    restore = blue & ~fire_present
+    out_img[restore] = rgba[restore]
     return out_img
 
 
