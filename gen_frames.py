@@ -106,17 +106,13 @@ def upscale_rgba(rgba, size):
 
 
 def _and_mask(alpha):
-    """Windows 32-bit cursor AND mask: top-down, rows padded to 32-bit.
-    Bit=1 for opaque pixels, 0 for transparent."""
+    """Windows 32-bit cursor AND mask: all zeros.
+    For 32-bit cursors the alpha channel (4th byte of each pixel) fully
+    controls transparency; the AND mask must be empty (no bits set).
+    """
     size = alpha.shape[0]
     row_bytes = ((size + 31) // 32) * 4
-    bits = np.zeros(row_bytes * size, dtype=np.uint8)
-    opq = (alpha >= 128).astype(np.uint8)
-    for y in range(size):
-        for x in range(size):
-            if opq[y, x]:
-                bits[y * row_bytes + (x >> 3)] |= 0x80 >> (x & 7)
-    return bits.tobytes()
+    return b"\x00" * (row_bytes * size)
 
 
 def write_cur(frames32, out_path, hotspot32, size):
@@ -133,7 +129,9 @@ def write_cur(frames32, out_path, hotspot32, size):
     hx, hy = min(max(hx, 0), size - 1), min(max(hy, 0), size - 1)
 
     # Each resource = 22-byte ICURHEADER (with hotspot) + XOR(BGRA) + AND mask.
-    # This is the native Windows animated-cursor form; Windows animates it.
+    # ICURHEADER: B w, B h, B colorCount(0), B reserved(0),
+    #             H frameCount(1), H bitCount(32), H imagePlanes(1),
+    #             L xHotSpot, L yHotSpot, L imageBytesInMemory
     resources = []
     for f in frames32:
         big = upscale_rgba(f, size)
@@ -158,7 +156,8 @@ def write_cur(frames32, out_path, hotspot32, size):
 
     entries = b""
     for i, (r, roff) in enumerate(zip(resources, res_offsets)):
-        entries += struct.pack("<HHHHII", i + 1, 0, i + 1, i + 1, len(r), roff)
+        # Directory entry: <I res, H name, H id, I size, I offset>
+        entries += struct.pack("<IHHII", i + 1, i + 1, i + 1, len(r), roff)
 
     header = struct.pack("<HHH", 0, 2, n)   # reserved, type=CUR, count=n
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
