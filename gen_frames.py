@@ -140,11 +140,11 @@ TIPPTS = {
 # Symmetric fire palette for the breathing central blob. Intensity 0 = the
 # flame edge (soft orange/amber), 1 = the white-hot center.
 _FLAME_STOPS = [
-    (255, 120,  30, 0.55),   # soft orange edge
-    (255, 160,  50, 0.75),   # amber
-    (255, 205, 110, 0.90),   # golden
-    (255, 240, 190, 0.98),   # near-white
-    (255, 255, 255, 1.00),   # white-hot center
+    (255,  90,  20, 0.55),   # warm red-orange edge (body stays fiery, not white)
+    (255, 130,  40, 0.70),   # orange
+    (255, 175,  70, 0.85),   # amber
+    (255, 225, 150, 0.95),   # golden-yellow (near the tip)
+    (255, 255, 255, 1.00),   # white-hot only at the fingertip
 ]
 
 
@@ -226,92 +226,55 @@ def _sample_palette(x):
 
 
 def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
-    """Render one animation frame for cursor `name` at phase t in [0,1).
+    """Render one animated flame frame at phase t in [0,1).
 
-    The warm flame is re-drawn as an additive directional field that follows
-    the real silhouette: anchored at the shape's centroid and reaching toward
-    each listed end/tip (tip, both, 4-way, etc.) without exceeding it.
-    Breathing pulse (radius + brightness) + tiny tongue wobble; no flicker.
-    The frozen blue shape pixels are restored on top so edges stay crisp.
+    The whole solid pointer body is filled with a fire gradient that PEAKS at
+    each real fingertip (white-hot) and cools toward the body (amber), so the
+    flame visibly reaches every tip. A breathing white core stays centered;
+    the tongue tips get a subtle per-frame shimmer (smooth sine, NO strobe).
+    Fire is clipped strictly to the opaque silhouette -> no halo / outer glow.
     """
     H, W = rgba.shape[:2]
-    out = rgba.copy().astype(np.float32)
+    base = rgba.astype(np.float32)
     a = rgba[..., 3]
-    ys, xs = np.where(a > 40)
-    core = (float(core[0]), float(core[1]))
-
-    # Directional fire tongue: grows from the white core to the real
-    # fingertip, with per-frame flicker (length + shape wobble) so it reads as
-    # live fire. Bright white-hot tip, orange body. Clipped strictly to the
-    # shape's opaque body (no halo / outer glow).
-    tips = TIPPTS.get(name, [])
-    cx, cy = core
+    cx, cy = float(core[0]), float(core[1])
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    mask = a >= 40                      # full covered silhouette incl. semi-opaque tips
 
-    # Per-frame flicker (deterministic, smooth -- no strobe): each tongue's
-    # reach and width wobble a little; overall brightness breathes.
-    s = 0.88 + 0.18 * (0.5 - 0.5 * math.cos(2 * math.pi * t))
-    flick = 0.5 - 0.5 * math.cos(2 * math.pi * t * 1.0)
-    field = np.zeros((H, W), np.float32)
-    # No central base glow: the fire is ONLY the directional tongue(s), so the
-    # bright white-hot point lands at the fingertip, not the center.
-    for i, (tx, ty) in enumerate(tips):
+    # Breathing core (centered, smooth pulse) -> reads as a living fire heart.
+    breath = 0.5 + 0.5 * math.cos(2 * math.pi * t)
+    core_r = 3.0 + 1.2 * breath
+    dc = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    fire = np.clip(1.0 - dc / (core_r * 3.4), 0.0, 1.0) ** 1.5
+
+    # Directional tongues: fill the body with fire, hottest at the fingertip.
+    for i, (tx, ty) in enumerate(TIPPTS.get(name, [])):
         dx0, dy0 = tx - cx, ty - cy
         reach0 = math.hypot(dx0, dy0)
         if reach0 < 2.0:
-            dcore = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-            field = np.maximum(field, np.clip(1.0 - dcore / (5.0 * s), 0.0, 1.0) ** 1.6 * 0.6)
             continue
-        # Aim the tongue STRAIGHT at the tip (unit vector core -> tip).
         vx, vy = dx0 / reach0, dy0 / reach0
-        # Flicker the reach a bit (fire tongues lunge and shrink).
-        # Always reach the fingertip (no shrinking below the tip); a small
-        # lunge past the tip gives the fire a live flicker.
-        reach = reach0 * (1.0 + 0.10 * math.sin(2 * math.pi * t + i * 0.7))
+        # subtle per-tongue shimmer on length/width (fire licks); centered, no strobe
+        sh = math.sin(2 * math.pi * t + i * 1.3)
+        reach = reach0 * (1.0 + 0.06 * sh)
         along = (xx - cx) * vx + (yy - cy) * vy
         perp = (xx - cx) * -vy + (yy - cy) * vx
-        u = np.clip(along / reach, 0.0, 1.0)     # 0=core .. 1=tip
-        # Tongue width: wide at core, tapers to a point at the tip.
-        # Narrow fire tongue so the blue shape stays crisp; widens a little at
-        # the base, tapers to a bright point at the fingertip.
-        # Wide at the base so the tongue is solidly filled fire; the tip is
-        # widened to cover each shape's real fingertip zone (crs tips are
-        # narrow cross arms, vrt tips are narrow arrowheads).
-        tip_w = {
-            "mv": 2.6, "crs": 3.6, "vrt": 3.4, "txt": 3.2,
-            "bsy": 2.4, "hrz": 3.0, "alt": 2.4,
-        }.get(name, 1.6)
-        half_w = (3.4 + (tip_w - 3.4) * u) * s
-        # Keep the tongue centered on the core->tip axis (no off-axis drift).
-        inside_w = np.abs(perp) <= half_w
-        front = along > -1.5
-        body = np.where(front & inside_w, 1.0, 0.0)
-        # Brightness ramps up toward the TIP (white-hot point), dimmer orange
-        # body. Use a smooth ramp so the whole tongue is visible, brightest at
-        # the fingertip.
-        ramp = np.clip(u, 0.0, 1.0)
-        val = body * (0.55 + 0.45 * ramp ** 1.5)
-        val *= (0.9 + 0.1 * flick)            # overall breathing brightness
-        field = np.maximum(field, val)
+        u = np.clip(along / reach, 0.0, 1.0)
+        # wide body (covers the whole fill), tapers to the fingertip
+        half_w = (4.6 - 3.0 * u) * (1.0 + 0.10 * sh)
+        inside = (np.abs(perp) <= half_w) & (along > -1.5)
+        # Real flame: HOTTEST at the base (core) and COOLS toward the fingertip.
+        # u=0 (core) -> bright white-hot; u=1 (tip) -> dim warm red edge.
+        tongue = inside * (1.0 - 0.78 * u ** 0.9)
+        fire = np.maximum(fire, tongue)
 
-    # Clip the flame STRICTLY to the original arrow's OPAQUE body so the fire
-    # never bleeds into empty space or the semi-transparent edge -> no halo /
-    # shadow / outer glow. Anything that was not solidly opaque in the source
-    # stays exactly as it was.
-    mask = a >= 128
-    field = np.where(mask, field, 0.0)
-
-    # Smooth the field so the gradient reads as fire (soft), not noise.
+    fire = np.where(mask, fire, 0.0)
     from PIL import ImageFilter as _IF
-    fld_img = Image.fromarray((field * 255).astype(np.uint8), "L").filter(
-        _IF.GaussianBlur(0.6)
-    )
-    f2 = np.asarray(fld_img).astype(np.float32) / 255.0
-    # Re-apply the mask so nothing bleeds off the silhouette.
+    f2 = np.asarray(Image.fromarray((fire * 255).astype(np.uint8), "L")
+                    .filter(_IF.GaussianBlur(0.55))).astype(np.float32) / 255.0
+    f2 = np.clip(f2, 0.0, 1.0)
     f2 = np.where(mask, f2, 0.0)
 
-    # Sample the palette per-pixel (intensity-driven color ramp).
-    # Vectorized sampling: evaluate color ramp on a small lookup table.
     lut_n = 256
     luts = []
     for x in np.linspace(0.0, 1.0, lut_n):
@@ -319,36 +282,12 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
         luts.append(np.concatenate([c, [w]]))
     lut = np.array(luts, dtype=np.float32)
     idx = np.clip((f2 * (lut_n - 1)).astype(np.int32), 0, lut_n - 1)
-    ramp = lut[idx]  # (H,W,4): rgb + weight
-    inten = ramp[..., 3]
-
-    # The fire is drawn ONLY on the shape's own pixels (mask), replacing the
-    # warm-core region with a solid fire color that fades to the original at
-    # the arrow's edge. Everything outside the arrow is left byte-identical,
-    # so there is NO halo / shadow / outer glow.
-    base = rgba.astype(np.float32)
-    fire_rgb = ramp[..., :3]          # fire color (orange base -> white-hot tip)
-    # Amount of fire, zeroed outside the shape so the arrow outline is intact.
-    fire_amt = np.where(mask, f2, 0.0)
-    # Blend fire color over the base wherever the tongue is present. The LUT
-    # weight already fades at the tongue edges, so `w` is the fire weight.
-    w = fire_amt[..., None]
-    rgb = base[..., :3] * (1.0 - w) + fire_rgb * w
-    # Alpha: keep the original arrow alpha; only raise opacity where fire is
-    # present AND inside the shape (so empty space never becomes opaque).
-    fire_alpha = np.where(mask, np.clip(fire_amt * 255.0, 0, 255), base[..., 3])
-    alpha = np.clip(np.maximum(base[..., 3], fire_alpha), 0, 255)
-    out = np.concatenate([rgb, alpha[..., None]], axis=-1)
-
-    # Keep the blue shape crisp, but where the fire tongue is present let the
-    # fire show through (so it truly reaches the fingertip). Restore blue only
-    # where the fire is faint; where fire is bright, the flame color wins.
-    out_img = out.astype(np.uint8)
-    # Let the fire show through wherever it exists so the tongue truly reaches
-    # the fingertip; only restore the crisp blue outline where there's no fire.
-    fire_present = f2 > 0.08
-    restore = blue & ~fire_present
-    out_img[restore] = rgba[restore]
+    ramp = lut[idx]
+    fire_rgb = ramp[..., :3]
+    wgt = f2[..., None]
+    rgb = base[..., :3] * (1.0 - wgt) + fire_rgb * wgt
+    alpha = np.clip(np.maximum(base[..., 3], np.where(mask, f2 * 255, 0)), 0, 255)
+    out_img = np.concatenate([rgb, alpha[..., None]], axis=-1).astype(np.uint8)
     return out_img
 
 
@@ -451,3 +390,4 @@ def encode_all():
 
 if __name__ == "__main__":
     encode_all()
+
