@@ -14,8 +14,7 @@
 param(
     [switch]$Uninstall,
     [ValidateSet('32','64','128')]
-    [string]$Size = '32',
-    [switch]$NoRestart
+    [string]$Size = '32'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -191,19 +190,11 @@ Set-ItemProperty -Path $CursorsKey -Name 'Scheme' -Value $SchemeName -Type Strin
 Set-ItemProperty -Path $CursorsKey -Name '(Default)' -Value $SchemeName -Type String
 Write-Step "Set '$SchemeName' as your active cursor scheme."
 
-# 6. Apply it now: a silent Explorer restart forces Windows to re-cache the
-#    pointer set (the cursor registry is read at Explorer start). This is the
-#    reliable, dialog-free way to see the new cursors immediately.
+# 6. The cursor set is now registered. To apply it immediately, the user
+#    signs out/in or opens Settings > Personalization > Mouse and selects
+#    the Flame scheme. We do NOT auto-restart Explorer because in RDP
+#    sessions that causes black-screen / no-desktop issues.
 Refresh-Cursors
-if (-not $NoRestart) {
-    try {
-        taskkill /IM explorer.exe /F 2>$null | Out-Null
-        Start-Process -FilePath $env:windir -ArgumentList "explorer.exe" -WindowStyle Hidden
-        Write-Step "Restarted Explorer to apply the new cursors."
-    } catch {
-        Write-Step "Could not auto-restart Explorer; apply via Settings > Mouse."
-    }
-}
 
 Write-Host ""
 Write-Host "Done. The Flame scheme is now active." -ForegroundColor Green
