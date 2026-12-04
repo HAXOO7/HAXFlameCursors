@@ -243,9 +243,11 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
 
     # Breathing core (centered, smooth pulse) -> reads as a living fire heart.
     breath = 0.5 + 0.5 * math.cos(2 * math.pi * t)
-    core_r = 3.0 + 1.2 * breath
+    # Small tight core so the blue shape stays visible around it (matches the
+    # original reference: a compact hot spot, not a body-filling white blob).
+    core_r = 1.6 + 0.7 * breath
     dc = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    fire = np.clip(1.0 - dc / (core_r * 3.4), 0.0, 1.0) ** 1.5
+    fire = np.clip(1.0 - dc / (core_r * 1.9), 0.0, 1.0) ** 1.8
 
     # Directional tongues: fill the body with fire, hottest at the fingertip.
     for i, (tx, ty) in enumerate(TIPPTS.get(name, [])):
@@ -256,16 +258,18 @@ def render_frame(rgba, blue, warm, core, t, name="pntr", hotspot=(5, 10)):
         vx, vy = dx0 / reach0, dy0 / reach0
         # subtle per-tongue shimmer on length/width (fire licks); centered, no strobe
         sh = math.sin(2 * math.pi * t + i * 1.3)
-        reach = reach0 * (1.0 + 0.06 * sh)
+        # Reach stops ~3px before the tip so the fingertip stays a crisp blue
+        # edge; the fire tongue cools into it without swallowing it.
+        reach = max(reach0 - 2.5, 3.0) * (1.0 + 0.06 * sh)
         along = (xx - cx) * vx + (yy - cy) * vy
         perp = (xx - cx) * -vy + (yy - cy) * vx
         u = np.clip(along / reach, 0.0, 1.0)
-        # wide body (covers the whole fill), tapers to the fingertip
-        half_w = (4.6 - 3.0 * u) * (1.0 + 0.10 * sh)
+        # Thin tongue: hugs the axis, keeps the blue shape visible beside it.
+        half_w = (2.2 - 1.4 * u) * (1.0 + 0.10 * sh)
         inside = (np.abs(perp) <= half_w) & (along > -1.5)
         # Real flame: HOTTEST at the base (core) and COOLS toward the fingertip.
         # u=0 (core) -> bright white-hot; u=1 (tip) -> dim warm red edge.
-        tongue = inside * (1.0 - 0.78 * u ** 0.9)
+        tongue = inside * (0.95 - 0.72 * u ** 0.85)
         fire = np.maximum(fire, tongue)
 
     fire = np.where(mask, fire, 0.0)
